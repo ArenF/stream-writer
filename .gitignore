@@ -1,0 +1,10 @@
+work/
+output/
+input/
+models/
+tools/*
+!tools/*.py
+config.local.toml
+.venv/
+__pycache__/
+*.pyc

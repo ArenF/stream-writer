@@ -1,0 +1,20 @@
+[project]
+name = "stream-writer"
+version = "0.1.0"
+description = "방송 녹화(OBS 멀티 오디오 트랙) 전사 + 클라우드 검수 + 하이라이트 컷편집 CLI"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+sw = "analyzer.cli:main"
+stream-writer = "analyzer.cli:main"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["analyzer"]

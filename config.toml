@@ -1,0 +1,96 @@
+# stream-writer 설정 (전사 파트)
+# 상대 경로는 프로젝트 폴더 기준이에요.
+# 개인 설정(이름 치환표, initial_prompt 등)은 config.local.toml에 같은 형식으로 적으면 이 파일 값을 덮어써요 (git에 안 올라감).
+# 어떤 트랙을 쓸지는 영상마다 probe 단계에서 직접 고르고, work\<영상이름>\tracks.json에 저장돼요.
+
+[paths]
+work_dir = "work"        # 중간 결과 (지워도 다시 만들 수 있음)
+output_dir = "output"    # 최종 결과
+ffmpeg = "tools/ffmpeg/ffmpeg.exe"
+ffprobe = "tools/ffmpeg/ffprobe.exe"
+whisper_cli = "tools/whisper/whisper-cli.exe"
+vad_cli = "tools/whisper/whisper-vad-speech-segments.exe"
+
+# 트랙 해석 (probe)
+[probe]
+points = [0.2, 0.5, 0.8]   # 영상의 어느 지점에서 샘플을 뽑을지 (비율)
+sample_seconds = 60        # 지점마다 샘플 길이
+preview = true             # 샘플을 전사해서 미리보기 보여주기
+min_speech_ratio = 0.03    # 말소리 비율이 이보다 낮으면 '제외 추천'
+
+[split]
+chunk_minutes = 30       # 조각 길이 (겹침 제외)
+overlap_seconds = 60     # 조각끼리 겹치는 시간
+sample_rate = 16000      # Whisper 입력용
+
+[transcribe]
+# 기본 모델: BuzzASR (large-v3 한국어 파인튜닝). 샘플 비교에서 정확도 1위
+# 다른 선택지: models/ggml-large-v3.bin (대체 모델), models/ggml-large-v3-turbo.bin (비추천: 영어 환각)
+model = "models/ggml-buzzasr-korean.bin"
+dtw_preset = "large.v3"  # 단어 시간 정밀하게 (구조가 large-v3라 같은 프리셋, 끄려면 "")
+# 기본 모델이 반복 환각에 빠진 구간만 이 모델로 다시 전사 (끄려면 "")
+fallback_model = "models/ggml-large-v3.bin"
+fallback_dtw = "large.v3"
+# 보조 모델: 전체를 한 번 더 전사해서 기본 모델 결과와 단어 단위로 합쳐요 (끄려면 "")
+# 다른 구간은 확신도 높은 쪽을 골라요. 샘플 20개 지점: 단독 10~11 → 합치기 17. 전사 시간은 약 2배.
+second_model = "models/ggml-large-v3.bin"
+second_dtw = "large.v3"
+second_insert_prob = 0.9   # 보조 모델에만 있는 말은 확신도가 이 이상일 때만 끼움
+language = "ko"
+threads = 8
+beam_size = 5
+best_of = 5
+max_context = 3          # 앞 문맥 토큰 수. 0~3이 안전, 16 이상은 반복 환각이 다시 생겨요 (12분 샘플 비교 결과)
+no_speech_thold = 0.6
+# 말소리 구간 찾기 (VAD): 말소리만 이어 붙여 전사하고 단어 시간을 원래 시간으로 되돌려요.
+vad_model = "models/ggml-silero-v5.1.2.bin"
+vad_threshold = 0.5
+vad_min_silence_ms = 300
+vad_speech_pad_ms = 200
+region_gap = 1.0         # 이어 붙일 때 말소리 구간 사이에 넣는 무음(초)
+# 문장 나누기
+split_gap = 0.8          # 단어 사이가 이만큼(초) 떨어지면 새 문장
+max_sentence_sec = 15    # 한 문장 최대 길이(초)
+# 스트리머 이름, 디스코드 멤버 닉네임, 자주 하는 게임 이름을 넣으면 인식률이 올라가요.
+initial_prompt = ""
+
+# 환각(없는 말을 지어내는 현상) 필터
+[filter]
+# 무조건 버리는 패턴 (Whisper가 무음/음악에서 자주 지어내는 문장, 정규식)
+drop_always = [
+  "한글\\s*자막",
+  "자막\\s*(by|제공|협찬)",
+  "MBC\\s*뉴스",
+  "구독과\\s*좋아요",
+]
+# 신뢰도가 낮을 때만 버리는 문구 (실제로 말한 경우는 남김)
+drop_if_low_conf = [
+  "시청해주셔서 감사합니다",
+  "다음 영상에서 만나요",
+]
+min_avg_prob = 0.35      # 문장 평균 확률이 이보다 낮으면 '신뢰도 낮음'
+max_inner_repeats = 4    # 한 문장 안에서 같은 단어/글자 반복은 이만큼만 남김 (우쭈쭈 ×25 → ×4)
+max_repeats = 2          # 같은 문장이 연속으로 이보다 많이 나오면 반복 환각으로 보고 제거
+
+# 클라우드 검수: 두 모델이 다르게 들은 곳을 Claude가 트랙 전체 대본을 보고 골라요 (merge 단계)
+# A/B 순서를 바꿔 두 번 물어서 두 번 다 같은 답인 곳만 바꾸고, 나머지는 확신도 규칙 그대로.
+# 영상 전체 20개 지점: 규칙 15 → 16, 샘플 밖 검증 40곳: 맞음 8 / 틀림 0.
+# 비용: 3시간 영상 1개에 약 $0.2~0.3 (Anthropic API 크레딧). 같은 대본은 캐시돼서 다시 돌려도 무료.
+# API 키는 Windows 사용자 환경변수에 넣어요. 채팅이나 이 파일에 키를 적지 마세요.
+# 키가 없거나 호출이 실패하면 확신도 규칙 결과로 그냥 진행해요.
+[cloud_review]
+enabled = true
+model = "claude-sonnet-5-5"
+api_key_env = "ANTHROPIC_API_KEY"
+max_tokens = 16000       # 괄호 고르기 응답 한도 (3시간 트랙에서 출력 약 1만 토큰까지 나옴)
+save_names = true        # 등장 이름/용어 자동 추출 → output\<영상>\names.json (이름 사전 후보)
+# 수정 목록: 두 모델이 똑같이 잘못 들은 곳(이름/용어, 발음이 비슷한 엉뚱한 단어)을 대본 전체 흐름으로 고쳐요.
+# 구어체·비속어·사투리는 안 건드려요. 3시간 영상 약 25곳, 약 $0.09 추가. 고친 곳은 cloud_changes.json의 fixes.
+fix_enabled = true
+context = ""             # 상황 설명 (비우면 "게임 방송 녹화, 디스코드 여러 명 대화")
+
+# 이름 치환표: 확정된 닉네임의 받아쓰기 변형을 항상 바꿔요 (merge 마지막, 무료, 클라우드 검수와 상관없음).
+# 단어 안의 글자를 그대로 바꾸니 너무 짧은 글자보다 조사까지 붙인 형태로 적어주세요.
+# 예: replace = { "철쑤님" = "철수님" }
+[names]
+replace = {}

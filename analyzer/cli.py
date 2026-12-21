@@ -1,0 +1,192 @@
+import argparse
+import sys
+import time
+from pathlib import Path
+
+from analyzer.common import dirs, fmt_clock, load_config, read_json
+from analyzer.media import load_selection, track_label
+from analyzer.merge import run_merge
+from analyzer.probe import run_probe
+from analyzer.split import run_split
+from analyzer.transcribe import run_transcribe
+
+
+MAIN_HELP = r"""
+기본 흐름
+  sw all    "영상"      0~2단계: 트랙 선택 → 분할 → 전사 → 합치기(클라우드 검수 포함)
+  (대본을 보고 output\<영상이름>\highlights.json 작성)
+  sw edit   "영상"      3단계: 하이라이트 mp4 + 원본 복사본 표시
+  sw status "영상"      어디까지 했는지 확인
+
+단계별 명령
+  probe       0단계  트랙별 음량/말소리/미리보기 → 제외할 트랙 선택 (work\<영상이름>\tracks.json에 저장)
+  split       1단계  고른 트랙만 30분 조각(1분 겹침)으로 추출
+  transcribe  2단계  whisper.cpp 전사 (BuzzASR + large-v3 합치기, 반복 환각은 대체 모델로 재전사)
+  merge       2단계  원본 시간으로 합치기 + 환각 필터 + 클라우드 검수 + 이름 치환표
+  all         0~2단계 전부 (끝난 조각은 건너뛰고 이어서)
+  cut         3단계  하이라이트만 잘라 이어 붙인 highlights.mp4 (구간마다 챕터)
+  mark        3단계  원본 복사본 <영상이름>_marked.mp4에 챕터 + Resolve용 highlights_ranges.srt
+  edit        3단계  cut + mark
+  status             진행 상황
+
+예시
+  sw probe  "D:\Videos\stream.mp4" --exclude 1 3
+  sw all    "D:\Videos\stream.mp4"
+  sw cut    "D:\Videos\stream.mp4" --pad 10 --only 강력
+
+결과 폴더  output\<영상이름>\
+  transcript.txt / .srt / .json   대본 (트랙별 srt도 있음)
+  cloud_changes.json, names.json  클라우드 검수 기록, 자동 추출 이름 후보
+  highlights.json                 하이라이트 목록 (rank: 강력 / 쓸만 / 주의)
+  highlights.mp4                  cut 결과
+  <영상이름>_marked.mp4           mark 결과 (원본은 그대로)
+  highlights_ranges.srt           Resolve: File > Import > Subtitle → 타임라인 0초에 놓으면 구간이 막대로 보임
+
+명령별 자세한 옵션: sw <명령> -h      설정: config.toml      설명서: README.md
+"""
+
+SUB_HELP = {
+    "probe": "예시\n  sw probe \"영상\"                 # 해석 후 제외할 트랙을 물어봐요\n"
+             "  sw probe \"영상\" --exclude 1 3    # 묻지 않고 1, 3번 제외\n"
+             "  sw probe \"영상\" --no-preview     # 미리보기 없이 빠르게",
+    "split": "예시\n  sw split \"영상\"\n  sw split \"영상\" --force   # 트랙 선택을 바꾼 뒤 다시 자르기",
+    "transcribe": "예시\n  sw transcribe \"영상\"           # 끝난 조각은 건너뛰고 이어서\n"
+                  "  sw transcribe \"영상\" --force   # 처음부터 다시 전사",
+    "merge": "클라우드 검수([cloud_review])가 켜져 있으면 Claude API를 써요 (3시간 영상 약 $0.5).\n"
+             "같은 대본으로 다시 돌리면 저장된 응답을 써서 무료예요.\n\n예시\n  sw merge \"영상\"",
+    "all": "예시\n  sw all \"영상\"                 # 트랙을 아직 안 골랐으면 probe부터\n"
+           "  sw all \"영상\" --exclude 1 3    # 트랙 선택까지 한 번에\n"
+           "  sw all \"영상\" --reselect       # 이미 고른 트랙을 다시 고르기\n"
+           "  sw all \"영상\" --force          # 분할·전사를 처음부터 다시",
+    "status": "예시\n  sw status \"영상\"",
+    "cut": "output\\<영상이름>\\highlights.json의 구간을 잘라 highlights.mp4로 이어 붙여요.\n"
+           "\"주의\" 항목은 빠지고, 구간마다 GPU로 다시 인코딩해요. 오디오 트랙은 모두 유지.\n\n"
+           "예시\n  sw cut \"영상\"                # 앞뒤 여유 2초\n"
+           "  sw cut \"영상\" --pad 10       # 앞뒤 여유 10초\n"
+           "  sw cut \"영상\" --only 강력    # 강력 추천만 → highlights_강력.mp4",
+    "mark": "원본을 재인코딩 없이 복사해서 하이라이트 위치를 챕터로 넣어요 (원본은 그대로, 원본만큼 용량 필요).\n"
+            "Resolve에서는 highlights_ranges.srt를 File > Import > Subtitle로 불러와 타임라인 0초에 놓으세요.\n\n"
+            "예시\n  sw mark \"영상\"",
+    "edit": "예시\n  sw edit \"영상\"\n  sw edit \"영상\" --pad 5 --only 강력",
+}
+
+
+def main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+
+    raw = argparse.RawDescriptionHelpFormatter
+    p = argparse.ArgumentParser(
+        prog="sw", formatter_class=raw,
+        description="방송 영상 전사 + 하이라이트 편집 파이프라인",
+        epilog=MAIN_HELP)
+    p.add_argument("--config", help="설정 파일 경로 (기본: config.toml)")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    for name, desc in [("probe", "0단계: 트랙 해석 + 제외할 트랙 선택"),
+                       ("split", "1단계: 고른 트랙만 30분 조각으로 추출"),
+                       ("transcribe", "2단계: Whisper 전사"),
+                       ("merge", "2단계: 원본 시간으로 합치기"),
+                       ("all", "0~2단계 전부 실행"),
+                       ("status", "어디까지 했는지 확인"),
+                       ("cut", "3단계: 하이라이트만 잘라 이어 붙인 mp4"),
+                       ("mark", "3단계: 원본 복사본에 하이라이트 챕터 + Resolve용 구간 자막"),
+                       ("edit", "3단계: cut + mark")]:
+        sp = sub.add_parser(name, help=desc, description=desc, epilog=SUB_HELP.get(name, ""), formatter_class=raw)
+        sp.add_argument("video", help="원본 영상 경로 (띄어쓰기가 있으면 따옴표로 감싸기)")
+        if name in ("probe", "all"):
+            sp.add_argument("--exclude", nargs="*", type=int, metavar="N",
+                            help="제외할 트랙 번호 (예: --exclude 1 5, 아무것도 제외 안 하려면 --exclude 만)")
+            sp.add_argument("--no-preview", action="store_true", help="트랙 해석 때 전사 미리보기 생략 (빠름)")
+        if name == "all":
+            sp.add_argument("--reselect", action="store_true", help="이미 고른 트랙이 있어도 다시 고르기")
+        if name in ("split", "transcribe", "all"):
+            sp.add_argument("--force", action="store_true", help="기존 결과를 무시하고 다시 만들기")
+        if name in ("cut", "mark", "edit"):
+            sp.add_argument("--highlights", help="하이라이트 목록 (기본: output\\<영상이름>\\highlights.json)")
+        if name in ("cut", "edit"):
+            sp.add_argument("--pad", type=float, default=2.0, help="구간 앞뒤 여유(초), 기본 2")
+            sp.add_argument("--only", help="이 등급만 (예: 강력)")
+    a = p.parse_args()
+
+    if not Path(a.video).is_file():
+        raise SystemExit(f"영상 파일을 찾을 수 없어요: {a.video}")
+    cfg = load_config(a.config)
+    force = getattr(a, "force", False)
+    exclude = getattr(a, "exclude", None)
+    preview = False if getattr(a, "no_preview", False) else None
+    t0 = time.time()
+
+    if a.cmd == "status":
+        show_status(cfg, a.video)
+        return
+    if a.cmd in ("cut", "mark", "edit"):
+        from analyzer.edit import run_cut, run_mark
+        hp = a.highlights or dirs(cfg, a.video)[1] / "highlights.json"
+        if a.cmd in ("cut", "edit"):
+            print("== 3단계: 하이라이트 컷편집 ==")
+            run_cut(cfg, hp, a.pad, a.only)
+        if a.cmd in ("mark", "edit"):
+            print("\n== 3단계: 원본 복사본에 표시 ==")
+            run_mark(cfg, hp)
+        print(f"\n총 소요 시간: {fmt_clock(time.time() - t0)}")
+        return
+
+    if a.cmd == "probe":
+        print("== 0단계: 트랙 해석 ==")
+        run_probe(cfg, a.video, exclude, preview)
+    elif a.cmd == "all":
+        saved = load_selection(cfg, a.video)
+        if saved and exclude is None and not a.reselect:
+            print(f"== 0단계: 이전에 고른 트랙 사용 ({', '.join(track_label(n) for n in saved)}) ==")
+            print("   다시 고르려면 --reselect")
+        else:
+            print("== 0단계: 트랙 해석 ==")
+            run_probe(cfg, a.video, exclude, preview)
+
+    if a.cmd in ("split", "all"):
+        print("\n== 1단계: 분할 ==")
+        run_split(cfg, a.video, force)
+    if a.cmd in ("transcribe", "all"):
+        print("\n== 2단계: 전사 ==")
+        run_transcribe(cfg, a.video, force)
+    if a.cmd in ("merge", "all"):
+        print("\n== 2단계: 합치기 ==")
+        run_merge(cfg, a.video)
+
+    print(f"\n총 소요 시간: {fmt_clock(time.time() - t0)}")
+
+
+def show_status(cfg, video):
+    work, out = dirs(cfg, video)
+    def mark(ok):
+        return "[완료]" if ok else "[ -- ]"
+    sel = load_selection(cfg, video)
+    print(f"영상: {video}")
+    print(f"{mark(bool(sel))} 0단계 트랙 선택" + (f": {', '.join(track_label(n) for n in sel)}" if sel else ""))
+    chunks = read_json(work / "chunks.json") if (work / "chunks.json").exists() else None
+    print(f"{mark(bool(chunks))} 1단계 분할" + (f": 조각 {len(chunks['chunks'])}개" if chunks else ""))
+    if chunks:
+        need = [(r, c["index"]) for r in chunks["tracks"] for c in chunks["chunks"]]
+        done = sum((work / "transcript" / r / f"chunk_{i:02}.json").exists() for r, i in need)
+        print(f"{mark(done == len(need))} 2단계 전사: {done}/{len(need)} 조각")
+    else:
+        print(f"{mark(False)} 2단계 전사")
+    tj = out / "transcript.json"
+    info = ""
+    if tj.exists():
+        d = read_json(tj)
+        info = f": 문장 {len(d['segments'])}개"
+        if d.get("cloud_review"):
+            info += f", 클라우드 검수 ${d['cloud_review'].get('cost_usd', 0):.2f}"
+    print(f"{mark(tj.exists())} 2단계 합치기{info}")
+    hp = out / "highlights.json"
+    n = len(read_json(hp)["items"]) if hp.exists() else 0
+    print(f"{mark(hp.exists())} 하이라이트 목록" + (f": {n}개" if n else " (highlights.json 없음)"))
+    print(f"{mark((out / 'highlights.mp4').exists())} 3단계 컷편집 (highlights.mp4)")
+    print(f"{mark((out / f'{Path(video).stem}_marked.mp4').exists())} 3단계 원본 표시 (_marked.mp4, highlights_ranges.srt)")
+    print(f"결과 폴더: {out}")
+
+
+if __name__ == "__main__":
+    main()
