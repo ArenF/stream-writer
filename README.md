@@ -103,6 +103,22 @@ uv run sw status "영상"              # 어디까지 했는지
 
 이 폴더를 PATH에 넣으면 `sw.cmd`로 어디서나 `uv run` 없이 `sw status "영상"`처럼 쓸 수 있어요.
 
+### 모델 고르기
+
+```powershell
+uv run sw models                                 # 모델 파일 목록과 현재 설정
+uv run sw models --model large-v3                # 기본 모델 바꾸기 (config.local.toml에 저장, 계속 적용)
+uv run sw models --second-model none             # 보조 모델 끄기 (전사 시간 약 절반, 정확도는 낮아짐)
+uv run sw models --fallback-model large-v3       # 반복 환각 대체 모델
+uv run sw models --cloud-model claude-sonnet-5-5 # 클라우드 검수 모델
+uv run sw all "영상" --model large-v3 --second-model none   # 이번 실행만 다른 모델
+```
+
+- 모델 이름은 `models\` 폴더 파일 이름의 일부(`large-v3`, `buzzasr`, `turbo` 등) 또는 `.bin` 경로예요.
+- 단어 시간 정밀 설정(DTW)은 모델 이름을 보고 자동으로 맞춰요. 모르는 모델이면 DTW 없이 돌려요.
+- 모델을 바꾸면 그 모델로 다시 전사해요. 기본 모델이 그대로면 기본 결과는 재사용하고 보조 모델만 다시 돌려요.
+- 클라우드 모델을 바꾸면 저장된 응답을 못 써서 API 비용이 다시 나가요.
+
 ## 처리 과정
 
 | 단계 | 하는 일 |

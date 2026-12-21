@@ -355,5 +355,28 @@ class TestNames(unittest.TestCase):
         self.assertEqual(n, 2)
 
 
+
+class ModelsTest(unittest.TestCase):
+    def test_dtw_for(self):
+        from analyzer.models import dtw_for
+        self.assertEqual(dtw_for("models/ggml-large-v3.bin"), "large.v3")
+        self.assertEqual(dtw_for("ggml-large-v3-turbo.bin"), "large.v3.turbo")
+        self.assertEqual(dtw_for("ggml-buzzasr-korean.bin"), "large.v3")
+        self.assertEqual(dtw_for("ggml-komixv2-medium.bin"), "medium")
+        self.assertEqual(dtw_for("ggml-mystery.bin"), "")
+
+    def test_save_local_roundtrip(self):
+        import tempfile, tomllib
+        from analyzer.models import save_local
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "config.local.toml"
+            f.write_text('[names]\nreplace = { "가" = "나" }\n', encoding="utf-8")
+            save_local({"transcribe": {"second_model": "", "second_dtw": ""}}, f)
+            save_local({"cloud_review": {"model": "claude-haiku-5-5"}}, f)
+            data = tomllib.loads(f.read_text(encoding="utf-8"))
+        self.assertEqual(data["names"]["replace"], {"가": "나"})
+        self.assertEqual(data["transcribe"]["second_model"], "")
+        self.assertEqual(data["cloud_review"]["model"], "claude-haiku-5-5")
+
 if __name__ == "__main__":
     unittest.main()

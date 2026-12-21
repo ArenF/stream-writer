@@ -28,6 +28,16 @@ MAIN_HELP = r"""
   mark        3단계  원본 복사본 <영상이름>_marked.mp4에 챕터 + Resolve용 highlights_ranges.srt
   edit        3단계  cut + mark
   status             진행 상황
+  models             모델 목록과 현재 설정, 기본 모델 바꾸기 (config.local.toml에 저장)
+
+모델 고르기
+  sw models                                   목록과 현재 설정
+  sw models --model large-v3                  기본 모델을 바꿔서 저장 (계속 적용)
+  sw models --second-model none               보조 모델 끄기 (전사 시간 절반, 정확도는 낮아짐)
+  sw models --cloud-model claude-haiku-5-5    클라우드 검수 모델 바꾸기
+  sw all "영상" --model large-v3               이번 실행만 다른 모델
+  모델 이름은 models\ 폴더의 파일 이름 일부(예: large-v3, buzzasr) 또는 .bin 경로. DTW 설정은 이름으로 자동.
+  모델을 바꾸면 해당 조각은 다시 전사해요 (기본 모델이 같으면 기본 결과는 재사용).
 
 예시
   sw probe  "D:\Videos\stream.mp4" --exclude 1 3
@@ -59,6 +69,10 @@ SUB_HELP = {
            "  sw all \"영상\" --reselect       # 이미 고른 트랙을 다시 고르기\n"
            "  sw all \"영상\" --force          # 분할·전사를 처음부터 다시",
     "status": "예시\n  sw status \"영상\"",
+    "models": "옵션 없이 실행하면 목록만 보여주고, 옵션을 주면 config.local.toml에 저장해서 계속 적용해요.\n"
+              "한 번만 다른 모델로 돌리려면 transcribe/all/merge에 같은 옵션을 붙이세요.\n\n"
+              "예시\n  sw models\n  sw models --model large-v3\n  sw models --second-model none\n"
+              "  sw models --fallback-model large-v3\n  sw models --cloud-model claude-sonnet-5-5",
     "cut": "output\\<영상이름>\\highlights.json의 구간을 잘라 highlights.mp4로 이어 붙여요.\n"
            "\"주의\" 항목은 빠지고, 구간마다 GPU로 다시 인코딩해요. 오디오 트랙은 모두 유지.\n\n"
            "예시\n  sw cut \"영상\"                # 앞뒤 여유 2초\n"
@@ -91,9 +105,19 @@ def main():
                        ("status", "어디까지 했는지 확인"),
                        ("cut", "3단계: 하이라이트만 잘라 이어 붙인 mp4"),
                        ("mark", "3단계: 원본 복사본에 하이라이트 챕터 + Resolve용 구간 자막"),
-                       ("edit", "3단계: cut + mark")]:
+                       ("edit", "3단계: cut + mark"),
+                       ("models", "모델 목록과 현재 설정 보기 / 기본 모델 바꾸기")]:
         sp = sub.add_parser(name, help=desc, description=desc, epilog=SUB_HELP.get(name, ""), formatter_class=raw)
-        sp.add_argument("video", help="원본 영상 경로 (띄어쓰기가 있으면 따옴표로 감싸기)")
+        if name != "models":
+            sp.add_argument("video", help="원본 영상 경로 (띄어쓰기가 있으면 따옴표로 감싸기)")
+        once = "" if name == "models" else " (이번 실행만)"
+        if name in ("probe", "transcribe", "all", "models"):
+            sp.add_argument("--model", metavar="이름", help="기본 받아쓰기 모델" + once)
+        if name in ("transcribe", "all", "models"):
+            sp.add_argument("--second-model", metavar="이름", help="보조 모델, none이면 끄기" + once)
+            sp.add_argument("--fallback-model", metavar="이름", help="반복 환각 대체 모델, none이면 끄기" + once)
+        if name in ("merge", "all", "models"):
+            sp.add_argument("--cloud-model", metavar="이름", help="클라우드 검수 Claude 모델" + once)
         if name in ("probe", "all"):
             sp.add_argument("--exclude", nargs="*", type=int, metavar="N",
                             help="제외할 트랙 번호 (예: --exclude 1 5, 아무것도 제외 안 하려면 --exclude 만)")
@@ -109,9 +133,30 @@ def main():
             sp.add_argument("--only", help="이 등급만 (예: 강력)")
     a = p.parse_args()
 
+    cfg = load_config(a.config)
+    picks = dict(model=getattr(a, "model", None), second=getattr(a, "second_model", None),
+                 fallback=getattr(a, "fallback_model", None), cloud=getattr(a, "cloud_model", None))
+    if a.cmd == "models":
+        from analyzer.models import apply_overrides, save_local, show_models
+        changed = apply_overrides(cfg, **picks)
+        if changed:
+            t = cfg["transcribe"]
+            keys = {"model": ["model", "dtw_preset"], "second_model": ["second_model", "second_dtw"],
+                    "fallback_model": ["fallback_model", "fallback_dtw"]}
+            upd = {}
+            for k in changed:
+                if k == "cloud":
+                    upd.setdefault("cloud_review", {})["model"] = cfg["cloud_review"]["model"]
+                else:
+                    upd.setdefault("transcribe", {}).update({x: t[x] for x in keys[k]})
+            print(f"저장했어요: {save_local(upd)}\n")
+        show_models(cfg)
+        return
     if not Path(a.video).is_file():
         raise SystemExit(f"영상 파일을 찾을 수 없어요: {a.video}")
-    cfg = load_config(a.config)
+    if any(v is not None for v in picks.values()):
+        from analyzer.models import apply_overrides
+        apply_overrides(cfg, **picks)
     force = getattr(a, "force", False)
     exclude = getattr(a, "exclude", None)
     preview = False if getattr(a, "no_preview", False) else None
