@@ -140,7 +140,7 @@ def main():
             sp.add_argument("--no-tags", action="store_true", help="소리 분류(CED) 생략 (빠름, 정확도 낮음)")
             sp.add_argument("--force", action="store_true", help="측정한 신호를 버리고 다시 측정")
             sp.add_argument("--infer", type=int, nargs="?", const=10, metavar="N",
-                            help="M2: 흥분도 상위 N개(기본 10)를 Claude로 상황 유추 (유료, 구간당 약 1센트)")
+                            help="M2: 흥분도 상위 N개(기본 10)를 최소 2분 클립으로 잘라 Claude로 상황 유추 (유료, 클립당 약 3센트)")
             sp.add_argument("--context", help="게임 이름이나 상황 설명 (상황 유추 정확도가 올라가요)")
             sp.add_argument("--export", type=int, nargs="?", const=20, metavar="N",
                             help="흥분도 상위 N개(기본 20)를 확인용 영상 + 체크리스트로 꺼내기")
@@ -203,7 +203,12 @@ def main():
         if a.infer:
             from analyzer.scene.infer import run_infer
             print(f"\n== 상황 유추: 상위 {a.infer}개 ==")
-            run_infer(cfg, a.video, a.infer, a.context)
+            _, _, clips = run_infer(cfg, a.video, a.infer, a.context)
+            if not a.export:
+                from analyzer.scene.windows import export_review
+                print("\n== 같은 범위로 클립 만들기 ==")
+                _, csvp = export_review(cfg, a.video, clips=clips)
+                print(f"체크리스트: {csvp}")
             print(f"결과: {out / 'scenes.txt'} (+ .json, .srt)")
         if a.export:
             from analyzer.scene.windows import export_review

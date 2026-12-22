@@ -167,15 +167,16 @@ def run_windows(cfg, video, sig):
     return wins, f, sc
 
 
-def export_review(cfg, video, top=20, pad=1.0):
+def export_review(cfg, video, top=20, pad=0.0, clips=None):
     import csv
     import json
+    import shutil
     from ..edit import run_cut, sec as _sec
     work, out = dirs(cfg, video)
-    data = json.loads((out / "scene_candidates.json").read_text(encoding="utf-8"))
-    wins = sorted(data["items"], key=lambda w: -w["score"])[:top]
-    for i, w in enumerate(wins, 1):
-        w["rank_no"] = i
+    total, fps_s = video_duration(cfg, video)
+    if clips is None:
+        data = json.loads((out / "scene_candidates.json").read_text(encoding="utf-8"))
+        clips = clip_ranges(data["items"], total, top, cfg.get("scene", {}).get("clip_min_seconds", 120.0))
     hl = []
     hp = out / "highlights.json"
     if hp.exists():
@@ -183,21 +184,14 @@ def export_review(cfg, video, top=20, pad=1.0):
     dest = out / "scene_review"
     dest.mkdir(exist_ok=True)
     items = []
-    for w in sorted(wins, key=lambda x: x["start"]):
-        why = ", ".join(w["reasons"]) or "-"
-        st = fmt_clock(w["start"]).replace(":", "-")
-        items.append({"rank": "후보", "start": fmt_clock(w["start"]), "end": fmt_clock(w["end"]),
-                      "title": f"#{w['rank_no']} 흥분도 {w['score']:.2f} {why}",
-                      "clip_name": f"{w['rank_no']:02} [{st}] {why.replace(', ', '+')}"})
-    meta = {"video": str(video), "duration": None, "items": items}
-    fps = 60
-    tp = work / "tracks.json"
-    if tp.exists():
-        vs = json.loads(tp.read_text(encoding="utf-8")).get("video_stream", {})
-        a, _, b = str(vs.get("fps", "60/1")).partition("/")
-        fps = round(float(a) / float(b or 1))
-        meta["duration"] = json.loads(tp.read_text(encoding="utf-8")).get("duration")
-    meta["fps"] = fps
+    for c in sorted(clips, key=lambda x: x["start"]):
+        why = ", ".join(c["reasons"]) or "-"
+        st = fmt_clock(c["start"]).replace(":", "-")
+        items.append({"rank": "후보", "start": fmt_clock(c["start"]), "end": fmt_clock(c["end"]),
+                      "title": f"#{c['rank_no']} 흥분도 {c['score']:.2f} {why}",
+                      "clip_name": f"{c['rank_no']:02} [{st}] {why.replace(', ', '+')}"})
+    a, _, b = str(fps_s).partition("/")
+    meta = {"video": str(video), "duration": total, "fps": round(float(a) / float(b or 1)), "items": items}
     jp = dest / "review_list.json"
     jp.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
     with open(dest / "checklist.csv", "w", encoding="utf-8-sig", newline="") as f:
@@ -205,14 +199,58 @@ def export_review(cfg, video, top=20, pad=1.0):
         cw.writerow(["번호", "영상 속 위치", "원본 시작", "원본 끝", "길이(초)", "흥분도", "이유", "소리",
                      "기존 하이라이트", "판정(긴박/웃김/평범/틀림)", "메모"])
         pos = 0.0
-        for w in sorted(wins, key=lambda x: x["start"]):
-            s0, s1 = max(0.0, w["start"] - pad), w["end"] + pad
-            over = [h["title"] for h in hl if min(_sec(h["end"]), w["end"]) - max(_sec(h["start"]), w["start"]) > 3]
-            cw.writerow([w["rank_no"], fmt_clock(pos), fmt_clock(w["start"]), fmt_clock(w["end"]),
-                         round(w["end"] - w["start"]), w["score"], ", ".join(w["reasons"]),
-                         " / ".join(w["labels"]), " / ".join(over), "", ""])
-            pos += s1 - s0
-    import shutil
+        for c in sorted(clips, key=lambda x: x["start"]):
+            over = [h["title"] for h in hl if min(_sec(h["end"]), c["end"]) - max(_sec(h["start"]), c["start"]) > 3]
+            cw.writerow([c["rank_no"], fmt_clock(pos), fmt_clock(c["start"]), fmt_clock(c["end"]),
+                         round(c["end"] - c["start"]), c["score"], ", ".join(c["reasons"]),
+                         " / ".join(c["labels"]), " / ".join(over), "", ""])
+            pos += c["end"] - c["start"]
     shutil.rmtree(dest / "clips", ignore_errors=True)
     mp4 = run_cut(cfg, jp, pad=pad, out_name="scene_review.mp4", clip_dir=dest / "clips")
     return mp4, dest / "checklist.csv"
+
+
+def clip_ranges(wins, total, top=10, min_len=120.0, bin_sec=5.0):
+    picked = sorted(wins, key=lambda w: -w["score"])[:top]
+    clips = []
+    for rank, w in enumerate(picked, 1):
+        a, b = w["start"], w["end"]
+        if b - a < min_len:
+            peak = w.get("peak_bin", 0) * bin_sec + bin_sec / 2
+            mid = peak if a <= peak <= b else (a + b) / 2
+            a, b = mid - min_len / 2, mid + min_len / 2
+            if a < 0:
+                a, b = 0.0, min_len
+            if total and b > total:
+                a, b = max(0.0, total - min_len), total
+        clips.append({"start": round(a, 1), "end": round(b, 1), "score": w["score"], "ranks": [rank],
+                      "peaks": [w.get("peak_bin", 0) * bin_sec + bin_sec / 2],
+                      "reasons": list(w.get("reasons", [])), "labels": list(w.get("labels", [])),
+                      "windows": [[w["start"], w["end"]]]})
+    clips.sort(key=lambda c: c["start"])
+    merged = []
+    for c in clips:
+        if merged and c["start"] < merged[-1]["end"]:
+            m = merged[-1]
+            m["end"] = max(m["end"], c["end"])
+            m["score"] = max(m["score"], c["score"])
+            m["ranks"] += c["ranks"]
+            m["peaks"] += c["peaks"]
+            m["windows"] += c["windows"]
+            m["reasons"] += [r for r in c["reasons"] if r not in m["reasons"]]
+            m["labels"] += [l for l in c["labels"] if l not in m["labels"]]
+        else:
+            merged.append(c)
+    for c in merged:
+        c["rank_no"] = min(c["ranks"])
+    return sorted(merged, key=lambda c: c["rank_no"])
+
+
+def video_duration(cfg, video):
+    import json
+    work, _ = dirs(cfg, video)
+    tp = work / "tracks.json"
+    if tp.exists():
+        d = json.loads(tp.read_text(encoding="utf-8"))
+        return d.get("duration"), d.get("video_stream", {}).get("fps", "60/1")
+    return None, "60/1"

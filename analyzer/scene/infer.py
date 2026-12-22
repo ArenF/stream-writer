@@ -5,13 +5,13 @@ import subprocess
 
 from ..cloudjudge import Claude, CloudError, api_key
 from ..common import dirs, fmt_clock, fmt_srt, read_json, tool, write_json
-from .windows import _bins, rel_z
+from .windows import _bins, clip_ranges, rel_z, video_duration
 
 TYPES = ["추격", "전투", "공포·깜짝", "성공", "실패·사망", "웃긴 대화", "혼란", "게임 밖 화면", "평범"]
 
 SYSTEM = (
-    "너는 게임 방송 편집자야. 방송 녹화의 한 구간에 대해 화면 캡처, 자동 소리 분류 기록, 목소리 크기 변화, "
-    "음성 인식 대본을 받아. 이걸 종합해서 그 구간에 무슨 상황이 벌어졌는지 판단해.\n"
+    "너는 게임 방송 편집자야. 방송 녹화에서 잘라낸 클립 하나에 대해 화면 캡처, 자동 소리 분류 기록, 목소리 크기 변화, "
+    "음성 인식 대본을 받아. 이걸 종합해서 그 클립에서 무슨 상황이 벌어졌는지 판단해. 클립 전체 흐름(시작, 사건, 결과)을 봐.\n"
     "규칙:\n"
     "- 화면, 소리, 대본 중 근거가 있는 것만 써. 근거 없는 사건을 지어내지 마.\n"
     "- 소리 분류 기록은 자동이라 자주 틀려. 화면이나 대본과 맞지 않으면 무시해.\n"
@@ -81,14 +81,15 @@ def ask_tool(client, system, content, max_tokens=1500):
     raise CloudError("도구 응답이 없어요")
 
 
-def frame_times(win, n=5, bin_sec=5.0):
-    a, b = win["start"], win["end"]
+def frame_times(clip, every=15.0, lo=8, hi=12):
+    a, b = clip["start"], clip["end"]
+    n = max(lo, min(hi, round((b - a) / every)))
     ts = [a + (b - a) * (i + 0.5) / n for i in range(n)]
-    peak = win.get("peak_bin", 0) * bin_sec + bin_sec / 2
-    if a <= peak <= b:
-        k = min(range(n), key=lambda i: abs(ts[i] - peak))
-        ts[k] = peak
-    return sorted(round(t, 1) for t in ts)
+    for peak in clip.get("peaks", []):
+        if a <= peak <= b:
+            k = min(range(n), key=lambda i: abs(ts[i] - peak))
+            ts[k] = peak
+    return sorted(set(round(t, 1) for t in ts))
 
 
 def grab_frames(cfg, video, times, dest, width=768):
@@ -137,24 +138,26 @@ def voice_state(sig, win, bin_sec=5.0):
     return out
 
 
-def transcript_part(segs, win, ctx=30.0, limit=60):
+def transcript_part(segs, win, ctx=10.0, limit=90):
     a, b = win["start"] - ctx, win["end"] + ctx
     lines = []
     for s in segs:
         if a <= s["start"] < b:
-            mark = "" if win["start"] <= s["start"] < win["end"] else " (구간 밖)"
+            mark = "" if win["start"] <= s["start"] < win["end"] else " (클립 밖)"
             lines.append(f"  [{fmt_clock(s['start'])}] {s.get('speaker', '?')}: {s['text']}{mark}")
     return lines[:limit]
 
 
 def build_content(win, frames, sounds, voices, lines, context):
-    head = [f"[구간] {fmt_clock(win['start'])} ~ {fmt_clock(win['end'])}"]
+    head = [f"[클립] {fmt_clock(win['start'])} ~ {fmt_clock(win['end'])} ({int(win['end'] - win['start'])}초)"]
+    if win.get("peaks"):
+        head.append("[가장 튄 시점] " + ", ".join(fmt_clock(t) for t in sorted(win["peaks"])))
     if context:
         head.append(f"[게임/상황 정보] {context}")
     head.append(f"[자동 감지 이유] {', '.join(win.get('reasons', [])) or '-'}")
     head += ["", "[소리 기록] (자동 분류, 틀릴 수 있음)"] + (sounds or ["  (특이한 소리 없음)"])
     head += ["", "[목소리 크기]"] + (voices or ["  (평소와 비슷)"])
-    head += ["", "[대본] (음성 인식, 앞뒤 30초 포함)"] + (lines or ["  (말 없음)"])
+    head += ["", "[대본] (음성 인식, 앞뒤 10초 포함)"] + (lines or ["  (말 없음)"])
     head += ["", "[화면] 아래 캡처 순서: " + ", ".join(fmt_clock(t) for t, _ in frames)]
     content = [{"type": "text", "text": "\n".join(head)}]
     for t, p in frames:
@@ -179,13 +182,15 @@ def run_infer(cfg, video, top=10, context=None):
     client = Claude(key, model)
     cache = work / "scene" / "cloud"
     cache.mkdir(parents=True, exist_ok=True)
-    wins = sorted(cand["items"], key=lambda w: -w["score"])[:top]
+    total, _ = video_duration(cfg, video)
+    wins = clip_ranges(cand["items"], total, top, sc.get("clip_min_seconds", 120.0))
+    print(f"후보 상위 {top}개 → 클립 {len(wins)}개 (최소 {int(sc.get('clip_min_seconds', 120))}초, 겹치면 합침)")
     results, cached = [], 0
     for i, w in enumerate(wins, 1):
         frames = grab_frames(cfg, video, frame_times(w), work / "scene" / "frames")
         content = build_content(w, frames, sound_log(sig, w), voice_state(sig, w), transcript_part(segs, w), context)
         h = hashlib.sha256(json.dumps([model, SYSTEM, TOOL, content], ensure_ascii=False).encode()).hexdigest()[:16]
-        cp = cache / f"scene_{int(w['start']):06}_{h}.json"
+        cp = cache / f"clip_{int(w['start']):06}_{h}.json"
         if cp.exists():
             r = read_json(cp)["result"]
             cached += 1
@@ -196,17 +201,18 @@ def run_infer(cfg, video, top=10, context=None):
                 print(f"  [{i}/{len(wins)}] {fmt_clock(w['start'])} 실패: {e}")
                 continue
             write_json(cp, {"model": model, "result": r, "cost": round(cost, 5)})
-        item = {"start": w["start"], "end": w["end"], "score": w["score"], **r}
+        item = {"start": w["start"], "end": w["end"], "score": w["score"], "rank_no": w["rank_no"],
+                "windows": w["windows"], **r}
         results.append(item)
         flag = "" if r.get("game_screen", True) else " [게임 밖]"
-        print(f"  [{i}/{len(wins)}] {fmt_clock(w['start'])}~{fmt_clock(w['end'])} {r.get('type')} "
+        print(f"  [{i}/{len(wins)}] #{w['rank_no']:02} {fmt_clock(w['start'])}~{fmt_clock(w['end'])} {r.get('type')} "
               f"{r.get('intensity', 0):.1f} {r.get('title')}{flag}", flush=True)
 
     results.sort(key=lambda x: x["start"])
     write_json(out / "scenes.json", {"video": str(video), "model": model, "context": context, "items": results})
     txt, srt = [], []
     for n, r in enumerate(results, 1):
-        txt.append(f"[{fmt_clock(r['start'])}~{fmt_clock(r['end'])}] {r['type']} / 강도 {r['intensity']:.1f} / "
+        txt.append(f"#{r['rank_no']:02} [{fmt_clock(r['start'])}~{fmt_clock(r['end'])}] {r['type']} / 강도 {r['intensity']:.1f} / "
                    f"확신 {r['confidence']}{'' if r['highlight'] else ' / 하이라이트 아님'}"
                    f"{'' if r['game_screen'] else ' / 게임 밖 화면'}\n  {r['title']}: {r['situation']}\n"
                    f"  근거: " + " / ".join(r.get("evidence", [])))
@@ -215,4 +221,4 @@ def run_infer(cfg, video, top=10, context=None):
     (out / "scenes.txt").write_text("\n\n".join(txt) + "\n", encoding="utf-8")
     (out / "scenes.srt").write_text("\n".join(srt), encoding="utf-8")
     print(f"상황 유추 {len(results)}개 (저장된 응답 {cached}개), 비용 ${client.cost:.3f}")
-    return results, client.cost
+    return results, client.cost, wins

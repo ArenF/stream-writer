@@ -104,5 +104,6 @@ top = 40
 min_seconds = 15
 max_seconds = 120
 pad_seconds = 5.0
+clip_min_seconds = 120
 hwaccel = "cuda"
 weights = { voice_loud = 1.0, voice_multi = 0.0, voice_excite = 1.5, game_loud = 0.3, game_danger = 0.3, visual = 0.3 }

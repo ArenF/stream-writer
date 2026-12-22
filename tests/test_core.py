@@ -412,21 +412,35 @@ class SceneTest(unittest.TestCase):
 class SceneInferTest(unittest.TestCase):
     def test_frame_times_include_peak(self):
         from analyzer.scene.infer import frame_times
-        ts = frame_times({"start": 100.0, "end": 200.0, "peak_bin": 37}, n=5, bin_sec=5.0)
-        self.assertEqual(len(ts), 5)
+        ts = frame_times({"start": 100.0, "end": 220.0, "peaks": [187.5]})
+        self.assertEqual(len(ts), 8)
         self.assertIn(187.5, ts)
-        self.assertTrue(all(100 <= x <= 200 for x in ts))
+        self.assertTrue(all(100 <= x <= 220 for x in ts))
         self.assertEqual(ts, sorted(ts))
+
+    def test_clip_ranges_min_and_merge(self):
+        from analyzer.scene.windows import clip_ranges
+        wins = [{"start": 100.0, "end": 130.0, "peak_bin": 23, "score": 0.9},
+                {"start": 160.0, "end": 190.0, "peak_bin": 35, "score": 0.8},
+                {"start": 1000.0, "end": 1300.0, "peak_bin": 230, "score": 0.7},
+                {"start": 10.0, "end": 30.0, "peak_bin": 3, "score": 0.6}]
+        clips = clip_ranges(wins, 2000.0, top=4)
+        self.assertTrue(all(c["end"] - c["start"] >= 120 for c in clips))
+        spans = sorted((c["start"], c["end"]) for c in clips)
+        self.assertTrue(all(a[1] <= b[0] for a, b in zip(spans, spans[1:])))
+        first = [c for c in clips if c["rank_no"] == 1][0]
+        self.assertEqual(sorted(first["ranks"]), [1, 2, 4] if first["start"] == 0 else [1, 2])
+        self.assertEqual([c for c in clips if c["rank_no"] == 3][0]["end"], 1300.0)
 
     def test_transcript_part_marks_outside(self):
         from analyzer.scene.infer import transcript_part
         segs = [{"start": 80.0, "text": "앞", "speaker": "TRACK 2"},
                 {"start": 110.0, "text": "안", "speaker": "TRACK 4"},
                 {"start": 300.0, "text": "멀리", "speaker": "TRACK 2"}]
-        lines = transcript_part(segs, {"start": 100.0, "end": 150.0})
+        lines = transcript_part(segs, {"start": 100.0, "end": 150.0}, ctx=30.0)
         self.assertEqual(len(lines), 2)
-        self.assertIn("(구간 밖)", lines[0])
-        self.assertNotIn("(구간 밖)", lines[1])
+        self.assertIn("(클립 밖)", lines[0])
+        self.assertNotIn("(클립 밖)", lines[1])
 
 if __name__ == "__main__":
     unittest.main()
