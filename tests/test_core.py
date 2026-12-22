@@ -408,5 +408,25 @@ class SceneTest(unittest.TestCase):
         self.assertTrue(all(a[1] <= b[0] for a, b in zip(spans, spans[1:])))
         self.assertTrue(all(w["end"] - w["start"] >= 15 for w in wins))
 
+
+class SceneInferTest(unittest.TestCase):
+    def test_frame_times_include_peak(self):
+        from analyzer.scene.infer import frame_times
+        ts = frame_times({"start": 100.0, "end": 200.0, "peak_bin": 37}, n=5, bin_sec=5.0)
+        self.assertEqual(len(ts), 5)
+        self.assertIn(187.5, ts)
+        self.assertTrue(all(100 <= x <= 200 for x in ts))
+        self.assertEqual(ts, sorted(ts))
+
+    def test_transcript_part_marks_outside(self):
+        from analyzer.scene.infer import transcript_part
+        segs = [{"start": 80.0, "text": "앞", "speaker": "TRACK 2"},
+                {"start": 110.0, "text": "안", "speaker": "TRACK 4"},
+                {"start": 300.0, "text": "멀리", "speaker": "TRACK 2"}]
+        lines = transcript_part(segs, {"start": 100.0, "end": 150.0})
+        self.assertEqual(len(lines), 2)
+        self.assertIn("(구간 밖)", lines[0])
+        self.assertNotIn("(구간 밖)", lines[1])
+
 if __name__ == "__main__":
     unittest.main()
