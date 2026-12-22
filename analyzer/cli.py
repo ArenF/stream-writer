@@ -74,7 +74,7 @@ SUB_HELP = {
              "트랙별 음량, 소리 분류(CED: 비명/웃음/포효/폭발 등), 화면 변화를 재서 5초마다 흥분도를 매기고\n"
              "높은 구간을 output\\<영상이름>\\scene_candidates.txt / .json / .srt 로 저장해요. 무료(로컬).\n"
              "트랙 역할(목소리/게임 소리/섞인 소리)은 probe 결과로 자동 추정해요. 측정한 신호는 저장돼서 다시 돌리면 바로 끝나요.\n\n"
-             "예시\n  sw scene \"영상\"\n  sw scene \"영상\" --top 20\n  sw scene \"영상\" --game 3",
+             "예시\n  sw scene \"영상\"\n  sw scene \"영상\" --top 20\n  sw scene \"영상\" --export 20   # 상위 20개를 scene_review.mp4 + checklist.csv로\n  sw scene \"영상\" --game 3",
     "models": "옵션 없이 실행하면 목록만 보여주고, 옵션을 주면 config.local.toml에 저장해서 계속 적용해요.\n"
               "한 번만 다른 모델로 돌리려면 transcribe/all/merge에 같은 옵션을 붙이세요.\n\n"
               "예시\n  sw models\n  sw models --model large-v3\n  sw models --second-model none\n"
@@ -139,6 +139,8 @@ def main():
             sp.add_argument("--mixed", type=int, metavar="N", help="전체 섞인 소리 트랙 번호 지정")
             sp.add_argument("--no-tags", action="store_true", help="소리 분류(CED) 생략 (빠름, 정확도 낮음)")
             sp.add_argument("--force", action="store_true", help="측정한 신호를 버리고 다시 측정")
+            sp.add_argument("--export", type=int, nargs="?", const=20, metavar="N",
+                            help="흥분도 상위 N개(기본 20)를 확인용 영상 + 체크리스트로 꺼내기")
         if name in ("cut", "mark", "edit"):
             sp.add_argument("--highlights", help="하이라이트 목록 (기본: output\\<영상이름>\\highlights.json)")
         if name in ("cut", "edit"):
@@ -195,6 +197,11 @@ def main():
             print(f"  [{fmt_clock(w['start'])}~{fmt_clock(w['end'])}] {w['score']:.2f} "
                   f"{', '.join(w['reasons'])}" + (f" / {', '.join(w['labels'][:3])}" if w["labels"] else ""))
         print(f"결과: {out / 'scene_candidates.txt'} (+ .json, .srt)")
+        if a.export:
+            from analyzer.scene.windows import export_review
+            print(f"\n== 확인용으로 꺼내기: 상위 {a.export}개 ==")
+            mp4, csvp = export_review(cfg, a.video, a.export)
+            print(f"체크리스트: {csvp}")
         print(f"\n총 소요 시간: {fmt_clock(time.time() - t0)}")
         return
     if a.cmd == "status":

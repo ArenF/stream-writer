@@ -165,3 +165,54 @@ def run_windows(cfg, video, sig):
     (out / "scene_candidates.txt").write_text("\n".join(txt) + "\n", encoding="utf-8")
     (out / "scene_candidates.srt").write_text("\n".join(srt), encoding="utf-8")
     return wins, f, sc
+
+
+def export_review(cfg, video, top=20, pad=1.0):
+    import csv
+    import json
+    from ..edit import run_cut, sec as _sec
+    work, out = dirs(cfg, video)
+    data = json.loads((out / "scene_candidates.json").read_text(encoding="utf-8"))
+    wins = sorted(data["items"], key=lambda w: -w["score"])[:top]
+    for i, w in enumerate(wins, 1):
+        w["rank_no"] = i
+    hl = []
+    hp = out / "highlights.json"
+    if hp.exists():
+        hl = json.loads(hp.read_text(encoding="utf-8"))["items"]
+    dest = out / "scene_review"
+    dest.mkdir(exist_ok=True)
+    items = []
+    for w in sorted(wins, key=lambda x: x["start"]):
+        why = ", ".join(w["reasons"]) or "-"
+        st = fmt_clock(w["start"]).replace(":", "-")
+        items.append({"rank": "후보", "start": fmt_clock(w["start"]), "end": fmt_clock(w["end"]),
+                      "title": f"#{w['rank_no']} 흥분도 {w['score']:.2f} {why}",
+                      "clip_name": f"{w['rank_no']:02} [{st}] {why.replace(', ', '+')}"})
+    meta = {"video": str(video), "duration": None, "items": items}
+    fps = 60
+    tp = work / "tracks.json"
+    if tp.exists():
+        vs = json.loads(tp.read_text(encoding="utf-8")).get("video_stream", {})
+        a, _, b = str(vs.get("fps", "60/1")).partition("/")
+        fps = round(float(a) / float(b or 1))
+        meta["duration"] = json.loads(tp.read_text(encoding="utf-8")).get("duration")
+    meta["fps"] = fps
+    jp = dest / "review_list.json"
+    jp.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+    with open(dest / "checklist.csv", "w", encoding="utf-8-sig", newline="") as f:
+        cw = csv.writer(f)
+        cw.writerow(["번호", "영상 속 위치", "원본 시작", "원본 끝", "길이(초)", "흥분도", "이유", "소리",
+                     "기존 하이라이트", "판정(긴박/웃김/평범/틀림)", "메모"])
+        pos = 0.0
+        for w in sorted(wins, key=lambda x: x["start"]):
+            s0, s1 = max(0.0, w["start"] - pad), w["end"] + pad
+            over = [h["title"] for h in hl if min(_sec(h["end"]), w["end"]) - max(_sec(h["start"]), w["start"]) > 3]
+            cw.writerow([w["rank_no"], fmt_clock(pos), fmt_clock(w["start"]), fmt_clock(w["end"]),
+                         round(w["end"] - w["start"]), w["score"], ", ".join(w["reasons"]),
+                         " / ".join(w["labels"]), " / ".join(over), "", ""])
+            pos += s1 - s0
+    import shutil
+    shutil.rmtree(dest / "clips", ignore_errors=True)
+    mp4 = run_cut(cfg, jp, pad=pad, out_name="scene_review.mp4", clip_dir=dest / "clips")
+    return mp4, dest / "checklist.csv"

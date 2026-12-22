@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import subprocess
 import time
@@ -36,7 +37,7 @@ def _chapters_file(path, chapters):
         for s, e, t in chapters), encoding="utf-8")
 
 
-def run_cut(cfg, hpath, pad=2.0, only=None):
+def run_cut(cfg, hpath, pad=2.0, only=None, out_name=None, clip_dir=None):
     hp = Path(hpath).resolve()
     data = load_highlights(hp)
     ff = tool(cfg, "ffmpeg")
@@ -47,7 +48,7 @@ def run_cut(cfg, hpath, pad=2.0, only=None):
     tmp = hp.parent / "_cuts"
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir()
-    out = hp.parent / ("highlights" + (f"_{only}" if only else "") + ".mp4")
+    out = hp.parent / (out_name or ("highlights" + (f"_{only}" if only else "") + ".mp4"))
     parts, chapters, pos, t0 = [], [], 0.0, time.time()
     try:
         for n, it in enumerate(items, 1):
@@ -59,6 +60,11 @@ def run_cut(cfg, hpath, pad=2.0, only=None):
                      "-map", "0:v:0", "-map", "0:a", "-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr",
                      "-cq", "20", "-b:v", "0", "-r", str(data.get("fps", 60)), "-pix_fmt", "yuv420p",
                      "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-avoid_negative_ts", "make_zero", part])
+            if clip_dir:
+                safe = re.sub(r'[\\/:*?"<>|]', "", it.get("clip_name") or it["title"]).strip()[:80]
+                keep = Path(clip_dir) / f"{safe}.mp4"
+                keep.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(part, keep)
             parts.append(part)
             chapters.append((pos, pos + s1 - s0, f"[{it['rank']}] {it['title']}"))
             pos += s1 - s0

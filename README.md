@@ -127,7 +127,13 @@ uv run sw all "영상" --model large-v3 --second-model none   # 이번 실행만
 uv run sw scene "영상"            # 흥분도 높은 후보 구간 40개
 uv run sw scene "영상" --top 20
 uv run sw scene "영상" --game 3   # 게임 소리 트랙 직접 지정
+uv run sw scene "영상" --export 20  # 상위 20개를 확인용으로 꺼내기
 ```
+
+`--export`는 `output\<영상이름>\scene_review\`에 만들어요.
+- `clips\` 장면마다 따로 자른 클립 (`01 [1-31-35] 화면 변화+위험 소리.mp4`처럼 흥분도 순위와 원본 위치가 이름에 붙어요)
+- `scene_review.mp4` 전부 시간순으로 이어 붙인 영상 (장면마다 챕터)
+- `checklist.csv` 장면 목록. 엑셀로 열어 판정(긴박/웃김/평범/틀림)을 적을 수 있어요
 
 - 트랙 역할은 probe 결과로 자동 추정해요: 전사에 고른 트랙 = 목소리, 말소리가 거의 없는 트랙 = 게임 소리, 나머지 = 섞인 소리.
 - 측정하는 신호 (모두 로컬, 무료)
