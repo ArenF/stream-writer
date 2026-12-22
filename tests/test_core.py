@@ -378,5 +378,35 @@ class ModelsTest(unittest.TestCase):
         self.assertEqual(data["transcribe"]["second_model"], "")
         self.assertEqual(data["cloud_review"]["model"], "claude-haiku-5-5")
 
+
+class SceneTest(unittest.TestCase):
+    def test_guess_roles(self):
+        from analyzer.scene.signals import guess_roles
+        info = {"selected": [2], "audio_tracks": [
+            {"track": 1, "mean_db": -25.0, "speech_ratio": 0.3},
+            {"track": 2, "mean_db": -28.0, "speech_ratio": 0.2},
+            {"track": 3, "mean_db": -31.0, "speech_ratio": 0.0},
+            {"track": 4, "mean_db": None, "speech_ratio": 0.0}]}
+        self.assertEqual(guess_roles(info), {"1": "mixed", "2": "voice", "3": "game", "4": "silent"})
+
+    def test_rel_z_spike(self):
+        from analyzer.scene.windows import rel_z
+        xs = [-30.0 + (i % 3) * 0.5 for i in range(100)]
+        xs[50] = -10.0
+        z = rel_z(xs)
+        self.assertEqual(max(range(100), key=lambda i: z[i]), 50)
+        self.assertEqual(z[10], 0.0 if xs[10] <= -29.5 else z[10])
+
+    def test_pick_windows_no_overlap(self):
+        from analyzer.scene.windows import pick_windows
+        sc = [0.1] * 200
+        for b in (20, 21, 22, 100, 150):
+            sc[b] = 0.9
+        wins = pick_windows(sc, bin_sec=5.0, top=10)
+        self.assertEqual(len(wins), 3)
+        spans = sorted((w["start"], w["end"]) for w in wins)
+        self.assertTrue(all(a[1] <= b[0] for a, b in zip(spans, spans[1:])))
+        self.assertTrue(all(w["end"] - w["start"] >= 15 for w in wins))
+
 if __name__ == "__main__":
     unittest.main()

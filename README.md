@@ -119,6 +119,29 @@ uv run sw all "영상" --model large-v3 --second-model none   # 이번 실행만
 - 모델을 바꾸면 그 모델로 다시 전사해요. 기본 모델이 그대로면 기본 결과는 재사용하고 보조 모델만 다시 돌려요.
 - 클라우드 모델을 바꾸면 저장된 응답을 못 써서 API 비용이 다시 나가요.
 
+### 장면 분석 (`sw scene`, 개발 중: M1)
+
+말이 별로 없는 긴박한 장면(쫓김, 비명, 위험 소리)을 찾는 기능이에요.
+
+```powershell
+uv run sw scene "영상"            # 흥분도 높은 후보 구간 40개
+uv run sw scene "영상" --top 20
+uv run sw scene "영상" --game 3   # 게임 소리 트랙 직접 지정
+```
+
+- 트랙 역할은 probe 결과로 자동 추정해요: 전사에 고른 트랙 = 목소리, 말소리가 거의 없는 트랙 = 게임 소리, 나머지 = 섞인 소리.
+- 측정하는 신호 (모두 로컬, 무료)
+  - 트랙별 1초 음량 (ffmpeg)
+  - 소리 분류: [ced.cpp](https://github.com/localai-org/ced.cpp) + CED-base (AudioSet 527종). 목소리 트랙은 비명/웃음/고함/헐떡임, 게임 트랙은 포효/폭발/경보/긴박한 음악 등
+  - 화면 변화 (ffmpeg scene score, CUDA 디코딩)
+- 각 신호를 주변 5분 대비 얼마나 튀는지로 바꾸고, 영상 안 순위로 맞춘 뒤 목소리 쪽에 가중치를 둬서 5초마다 흥분도를 매겨요.
+- 결과: `output\<영상이름>\scene_candidates.txt / .json / .srt` (srt는 Resolve 구간 자막으로 쓸 수 있어요)
+- 측정한 신호는 `work\<영상이름>\scene\signals.json`에 저장돼서 가중치만 바꿔 다시 돌리면 바로 끝나요 (`config.toml`의 `[scene] weights`).
+- 설치: `tools\ced\ced.dll` (ced.cpp 릴리스의 `lib-win-cpu-x64`), `models\ced-base-f16.gguf` ([mudler/ced-gguf](https://huggingface.co/mudler/ced-gguf))
+- 기존 하이라이트와 비교: `uv run tools\eval_scene.py "영상" 20 40`
+
+다음 단계(M2): 후보 구간의 화면 캡처 + 소리 이름표 + 대본을 Claude에 보내 "무슨 상황인지" 한 줄로 유추.
+
 ## 처리 과정
 
 | 단계 | 하는 일 |

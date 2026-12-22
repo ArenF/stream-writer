@@ -94,3 +94,15 @@ context = ""             # 상황 설명 (비우면 "게임 방송 녹화, 디�
 # 예: replace = { "철쑤님" = "철수님" }
 [names]
 replace = {}
+
+[scene]
+ced_dll = "tools/ced/ced.dll"
+ced_model = "models/ced-base-f16.gguf"
+tag_step = 2.0
+bin_seconds = 5.0
+top = 40
+min_seconds = 15
+max_seconds = 120
+pad_seconds = 5.0
+hwaccel = "cuda"
+weights = { voice_loud = 1.0, voice_multi = 0.0, voice_excite = 1.5, game_loud = 0.3, game_danger = 0.3, visual = 0.3 }

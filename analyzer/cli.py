@@ -29,6 +29,7 @@ MAIN_HELP = r"""
   edit        3단계  cut + mark
   status             진행 상황
   models             모델 목록과 현재 설정, 기본 모델 바꾸기 (config.local.toml에 저장)
+  scene              장면 분석: 목소리 크기, 비명/웃음, 게임 소리, 화면 변화로 흥분도 높은 후보 구간 찾기
 
 모델 고르기
   sw models                                   목록과 현재 설정
@@ -69,6 +70,11 @@ SUB_HELP = {
            "  sw all \"영상\" --reselect       # 이미 고른 트랙을 다시 고르기\n"
            "  sw all \"영상\" --force          # 분할·전사를 처음부터 다시",
     "status": "예시\n  sw status \"영상\"",
+    "scene": "말이 없어도 긴박한 장면(쫓김, 비명, 위험 소리)을 찾는 기능의 1단계예요.\n"
+             "트랙별 음량, 소리 분류(CED: 비명/웃음/포효/폭발 등), 화면 변화를 재서 5초마다 흥분도를 매기고\n"
+             "높은 구간을 output\\<영상이름>\\scene_candidates.txt / .json / .srt 로 저장해요. 무료(로컬).\n"
+             "트랙 역할(목소리/게임 소리/섞인 소리)은 probe 결과로 자동 추정해요. 측정한 신호는 저장돼서 다시 돌리면 바로 끝나요.\n\n"
+             "예시\n  sw scene \"영상\"\n  sw scene \"영상\" --top 20\n  sw scene \"영상\" --game 3",
     "models": "옵션 없이 실행하면 목록만 보여주고, 옵션을 주면 config.local.toml에 저장해서 계속 적용해요.\n"
               "한 번만 다른 모델로 돌리려면 transcribe/all/merge에 같은 옵션을 붙이세요.\n\n"
               "예시\n  sw models\n  sw models --model large-v3\n  sw models --second-model none\n"
@@ -106,7 +112,8 @@ def main():
                        ("cut", "3단계: 하이라이트만 잘라 이어 붙인 mp4"),
                        ("mark", "3단계: 원본 복사본에 하이라이트 챕터 + Resolve용 구간 자막"),
                        ("edit", "3단계: cut + mark"),
-                       ("models", "모델 목록과 현재 설정 보기 / 기본 모델 바꾸기")]:
+                       ("models", "모델 목록과 현재 설정 보기 / 기본 모델 바꾸기"),
+                       ("scene", "장면 분석 M1: 목소리/게임 소리/화면 신호로 흥분도 높은 후보 구간 찾기")]:
         sp = sub.add_parser(name, help=desc, description=desc, epilog=SUB_HELP.get(name, ""), formatter_class=raw)
         if name != "models":
             sp.add_argument("video", help="원본 영상 경로 (띄어쓰기가 있으면 따옴표로 감싸기)")
@@ -126,6 +133,12 @@ def main():
             sp.add_argument("--reselect", action="store_true", help="이미 고른 트랙이 있어도 다시 고르기")
         if name in ("split", "transcribe", "all"):
             sp.add_argument("--force", action="store_true", help="기존 결과를 무시하고 다시 만들기")
+        if name == "scene":
+            sp.add_argument("--top", type=int, help="후보 구간 개수 (기본 40)")
+            sp.add_argument("--game", type=int, metavar="N", help="게임 소리 트랙 번호 지정 (자동 추정을 덮어씀)")
+            sp.add_argument("--mixed", type=int, metavar="N", help="전체 섞인 소리 트랙 번호 지정")
+            sp.add_argument("--no-tags", action="store_true", help="소리 분류(CED) 생략 (빠름, 정확도 낮음)")
+            sp.add_argument("--force", action="store_true", help="측정한 신호를 버리고 다시 측정")
         if name in ("cut", "mark", "edit"):
             sp.add_argument("--highlights", help="하이라이트 목록 (기본: output\\<영상이름>\\highlights.json)")
         if name in ("cut", "edit"):
@@ -162,6 +175,28 @@ def main():
     preview = False if getattr(a, "no_preview", False) else None
     t0 = time.time()
 
+    if a.cmd == "scene":
+        from analyzer.scene.signals import load_roles, run_signals
+        from analyzer.scene.windows import run_windows
+        if a.top:
+            cfg.setdefault("scene", {})["top"] = a.top
+        roles, _ = load_roles(cfg, a.video, a.game, a.mixed)
+        names = {"voice": "목소리", "game": "게임 소리", "mixed": "섞인 소리", "silent": "안 씀"}
+        print("== 장면 분석: 신호 측정 ==")
+        print("트랙 역할: " + ", ".join(f"{track_label(int(n))} {names[r]}" for n, r in sorted(roles.items())))
+        if "game" not in roles.values():
+            print("  (게임 소리 전용 트랙이 없어서 섞인 소리 트랙으로 대신해요. 지정하려면 --game N)")
+        sig = run_signals(cfg, a.video, roles, force=a.force, tags=not a.no_tags)
+        print("\n== 장면 분석: 후보 구간 ==")
+        wins, f, _ = run_windows(cfg, a.video, sig)
+        out = dirs(cfg, a.video)[1]
+        print(f"후보 {len(wins)}개 (신호: {', '.join(f)})")
+        for w in sorted(wins, key=lambda x: -x["score"])[:5]:
+            print(f"  [{fmt_clock(w['start'])}~{fmt_clock(w['end'])}] {w['score']:.2f} "
+                  f"{', '.join(w['reasons'])}" + (f" / {', '.join(w['labels'][:3])}" if w["labels"] else ""))
+        print(f"결과: {out / 'scene_candidates.txt'} (+ .json, .srt)")
+        print(f"\n총 소요 시간: {fmt_clock(time.time() - t0)}")
+        return
     if a.cmd == "status":
         show_status(cfg, a.video)
         return
